@@ -1,0 +1,18 @@
+// Grammar AE from Earley's thesis (page 3): simple arithmetic expressions.
+// Compare `omni ae.lang --dump-chart` with the run printed on page 15
+// (the thesis attaches look-ahead strings, k = 1, to its states; omni uses
+// k = 0, so each state appears once, without them).
+language ae;
+
+tokens {
+    skip SPACE = /[ \t\r\n]+/;
+}
+
+grammar {
+    E ::= T | E "+" T;
+    T ::= P | T "*" P;
+    P ::= "a";
+}
+
+%%
+a + a * a

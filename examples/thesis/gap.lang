@@ -1,0 +1,15 @@
+// Grammar GAP from Earley's thesis (page 67): ambiguous, yet linear time.
+language gap;
+
+tokens {
+    skip SPACE = /[ \t\r\n]+/;
+}
+
+grammar {
+    R ::= A B;
+    A ::= "a" | A "b";
+    B ::= "b" "c" | "b" B;
+}
+
+%%
+a b b b c

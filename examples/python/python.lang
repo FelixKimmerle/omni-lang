@@ -1,0 +1,282 @@
+// A small language with the syntax of Python: blocks by indentation.
+//
+// Supported: def (with closures and recursion), lambda, return, if / elif /
+// else, while, for ... in (over lists, range(...) and the keys of dicts),
+// break, pass, = += -=, lists [1, 2] with indexing (also negative) and
+// .append, dicts {"k": v} with .keys() .values() .get(k, default),
+// `a if c else b`, and / or / not, ** // %, True / False / None,
+// f-strings f"{x} and {y}", and the built-in functions print, str, len
+// and range.
+//
+// THE LAYOUT. Indentation cannot be described by a context-free grammar,
+// so the lexer helps: `@indentation(NEWLINE, INDENT, DEDENT)` below makes
+// it emit NEWLINE at the end of each logical line, INDENT when a line is
+// indented further and DEDENT when it goes back (see lexer/lexer.hpp). The
+// grammar then reads INDENT and DEDENT like '{' and '}'. Note that no skip
+// rule may match a newline: the lexer needs to see them.
+//
+// SCOPING. Python has no declarations: assigning to a name inside a
+// function makes it a local variable of that function, everywhere in the
+// function. Core's `@local(name)` implements exactly this rule; reading a
+// name uses `@global(name)` (a local or captured variable if there is one,
+// else a global).
+//
+// Differences from Python:
+//   * numbers are 64-bit integers; // and % round towards zero (as in C),
+//   * a < b < c is an error (no chained comparisons),
+//   * dicts list their keys in sorted order, not in insertion order,
+//   * empty strings, lists and dicts are true in conditions (only None,
+//     False and 0 are false),
+//   * no classes, exceptions, comprehensions, tuples, slices, strings as
+//     sequences, keyword arguments, `global` or `nonlocal`,
+//   * reading a local before assigning it gives None (Python: an error).
+//
+// Run:  omni examples/python/python.lang examples/python/demo.py
+language python;
+
+tokens {
+    @indentation(NEWLINE, INDENT, DEDENT);
+    skip SPACE   = /[ \t\r]+/;
+    skip COMMENT = /#[^\n]*/;
+    NUMBER = /[0-9]+/;
+    NAME   = /[A-Za-z_][A-Za-z_0-9]*/;
+    STRING = /"([^"\\\n]|\\.)*"|'([^'\\\n]|\\.)*'/;
+
+    // F-STRINGS: f"x = {x}, twice: {2 * x}". The text between the quotes is
+    // not code, but the parts in braces are, and they may contain strings
+    // and braces themselves: f"{d["k"]}" or f"{ {"a": 1}["a"] }". Lexer
+    // modes with a stack handle that (src/omni/lexer/lexer.hpp):
+    //   * f" enters the mode `fstring`, where only its rules below apply;
+    //   * there, "{" enters the default mode again (code) and " leaves;
+    //   * in code, every "{" pushes and every "}" pops, so the "}" that
+    //     returns to the string is exactly the partner of its "{".
+    FSTRING_START = /f"/ -> push(fstring);
+    "{" -> push(default);
+    "}" -> pop;
+    mode fstring {
+        FSTRING_END  = "\"" -> pop;
+        FSTRING_TEXT = /[^"{}\\\n]+/;   // no escapes and no {{ }} in this subset
+        "{" -> push(default);
+    }
+}
+
+grammar {
+    Module   ::= statements:Stmt*                                   => module;
+
+    Stmt     ::= Simple NEWLINE | Compound;
+    // A suite is an indented block, or one simple statement on the same line.
+    Suite    ::= NEWLINE INDENT Stmt+ DEDENT | Simple NEWLINE;
+
+    Simple   ::= e:Exp                                              => expression_statement
+               | name:NAME "=" value:Exp                            => assign
+               | container:Exp "[" key:Exp "]" "=" value:Exp        => index_assign
+               | name:NAME "+=" value:Exp                           => add_assign
+               | name:NAME "-=" value:Exp                           => subtract_assign
+               | "return" value:Exp                                 => return_value
+               | "return"                                           => return_none
+               | "pass"                                             => pass
+               | "break"                                            => break;
+
+    Compound ::= "if" cond:Exp ":" then:Suite rest:Else             => if
+               | "while" cond:Exp ":" body:Suite                    => while
+               | "for" name:NAME "in" items:Exp ":" body:Suite      => for
+               | "def" name:NAME "(" params:{NAME ","}* ")" ":" body:Suite => def;
+
+    Else     ::=                                                    => no_else
+               | "elif" cond:Exp ":" then:Suite rest:Else           => elif
+               | "else" ":" Suite;
+
+    Exp      ::= "lambda" params:{NAME ","}* ":" body:Exp           => lambda       %prec 1
+               | then:Exp "if" cond:Exp "else" otherwise:Exp        => conditional  %right 2
+               | l:Exp "or" r:Exp      => or            %left 3
+               | l:Exp "and" r:Exp     => and           %left 4
+               | "not" e:Exp           => not           %prec 5
+               | l:Exp "==" r:Exp      => equal         %nonassoc 6
+               | l:Exp "!=" r:Exp      => not_equal     %nonassoc 6
+               | l:Exp "<" r:Exp       => less          %nonassoc 6
+               | l:Exp "<=" r:Exp      => less_equal    %nonassoc 6
+               | l:Exp ">" r:Exp       => greater       %nonassoc 6
+               | l:Exp ">=" r:Exp      => greater_equal %nonassoc 6
+               | l:Exp "+" r:Exp       => add           %left 7
+               | l:Exp "-" r:Exp       => subtract      %left 7
+               | l:Exp "*" r:Exp       => multiply      %left 8
+               | l:Exp "//" r:Exp      => floor_divide  %left 8
+               | l:Exp "%" r:Exp       => modulo        %left 8
+               | "-" e:Exp             => negate        %prec 9
+               | l:Exp "**" r:Exp      => power         %right 10
+               | f:Exp "(" args:{Exp ","}* ")"                => call    %left 11
+               | container:Exp "[" key:Exp "]"                => index   %left 11
+               | object:Exp "." method:NAME "(" args:{Exp ","}* ")" => method_call %left 11
+               | "print" "(" args:{Exp ","}* ")"              => print
+               | "[" elements:{Exp ","}* "]"                  => list
+               | "{" entries:{Entry ","}* "}"                 => dict
+               | n:NUMBER              => number
+               | s:STRING              => string
+               | FSTRING_START parts:FPart* FSTRING_END       => fstring
+               | "True"                => true
+               | "False"               => false
+               | "None"                => none
+               | name:NAME             => name
+               | "(" Exp ")";
+
+    Entry    ::= key:Exp ":" value:Exp                              => entry;
+    FPart    ::= text:FSTRING_TEXT                                  => fstring_text
+               | "{" value:Exp "}"                                  => fstring_value;
+}
+
+semantics {
+    // The module first defines Python's built-in functions, in Core. They
+    // are variables of this template, so every function of the program can
+    // use them (as captured variables).
+    module {
+        // str(): how print shows a value. repr(): how a value looks inside
+        // a list or dict (strings get quotes). They call each other.
+        var show = nil;
+        var repr = nil;
+        show = fun (v) {
+            if (v == nil) { return "None"; }
+            if (v == true) { return "True"; }
+            if (v == false) { return "False"; }
+            if (type(v) == "array") {
+                var out = "[";
+                var i = 0;
+                while (i < len(v)) {
+                    if (i > 0) { out = out + ", "; }
+                    out = out + repr(v[i]);
+                    i = i + 1;
+                }
+                return out + "]";
+            }
+            if (type(v) == "table") {
+                var out = "{";
+                var ks = keys(v);
+                var i = 0;
+                while (i < len(ks)) {
+                    if (i > 0) { out = out + ", "; }
+                    out = out + repr(ks[i]) + ": " + repr(v[ks[i]]);
+                    i = i + 1;
+                }
+                return out + "}";
+            }
+            return str(v);
+        };
+        repr = fun (v) { if (type(v) == "string") { return "'" + v + "'"; } return show(v); };
+
+        // print takes any number of arguments, so the grammar passes them
+        // as one list.
+        var print_all = fun (args) {
+            var out = "";
+            var i = 0;
+            while (i < len(args)) {
+                if (i > 0) { out = out + " "; }
+                out = out + show(args[i]);
+                i = i + 1;
+            }
+            print(out);
+        };
+
+        // An f-string is the concatenation of its parts.
+        var concat_all = fun (parts) {
+            var out = "";
+            var i = 0;
+            while (i < len(parts)) { out = out + parts[i]; i = i + 1; }
+            return out;
+        };
+
+        // o.m(args) for the few methods lists and dicts have.
+        var call_method = fun (o, m, args) {
+            if (type(o) == "array" && m == "append" && len(args) == 1) { push(o, args[0]); return nil; }
+            if (type(o) == "table" && m == "keys" && len(args) == 0) { return keys(o); }
+            if (type(o) == "table" && m == "values" && len(args) == 0) {
+                var out = list();
+                var ks = keys(o);
+                var i = 0;
+                while (i < len(ks)) { push(out, o[ks[i]]); i = i + 1; }
+                return out;
+            }
+            if (type(o) == "table" && m == "get" && len(args) == 2) {
+                var found = o[args[0]];
+                if (found == nil) { return args[1]; }
+                return found;
+            }
+            error("'" + type(o) + "' has no method '" + m + "' with " + str(len(args)) + " argument(s)");
+        };
+
+        @global("str") = show;
+        @global("len") = fun (v) { if (type(v) == "table") { return len(keys(v)); } return len(v); };
+        @global("range") = fun loose (a, b) {
+            if (b == nil) { b = a; a = 0; }   // range(n) counts from 0
+            var out = list();
+            while (a < b) { push(out, a); a = a + 1; }
+            return out;
+        };
+
+        $statements
+    }
+
+    expression_statement { $e; }
+    assign          { @local(name) = $value; }
+    index_assign    { $container[$key] = $value; }
+    add_assign      { @local(name) = @global(name) + $value; }
+    subtract_assign { @local(name) = @global(name) - $value; }
+    return_value    { return $value; }
+    return_none     { return; }
+    pass            { }
+    break           { break; }
+
+    if      { if ($cond) { $then } else { $rest } }
+    elif    { if ($cond) { $then } else { $rest } }
+    no_else { }
+    while   { while ($cond) { $body } }
+    // The loop variable is an ordinary (function-local) variable, as in
+    // Python; it keeps its last value after the loop.
+    for {
+        var items = $items;
+        if (type(items) == "table") { items = keys(items); }
+        var i = 0;
+        while (i < len(items)) { @local(name) = items[i]; i = i + 1; $body }
+    }
+    def { @local(name) = fun (@var(params)) { $body }; }
+
+    lambda      => fun (@var(params)) { return $body; };
+    conditional => do { var result = nil; if ($cond) { result = $then; } else { result = $otherwise; } } in result;
+    or            => $l || $r;
+    and           => $l && $r;
+    not           => !$e;
+    equal         => $l == $r;
+    not_equal     => $l != $r;
+    less          => $l < $r;
+    less_equal    => $l <= $r;
+    greater       => $l > $r;
+    greater_equal => $l >= $r;
+    add           => $l + $r;
+    subtract      => $l - $r;
+    multiply      => $l * $r;
+    floor_divide  => $l / $r;
+    modulo        => $l % $r;
+    negate        => -$e;
+    power         => pow($l, $r);
+
+    call        => $f($args);
+    // xs[-1] is the last element.
+    index       => do {
+                       var c = $container;
+                       var k = $key;
+                       if (type(c) == "array" && type(k) == "int" && k < 0) { k = k + len(c); }
+                   } in c[k];
+    method_call => call_method($object, @text(method), list($args));
+    print       => print_all(list($args));
+    list        => list($elements);
+    dict        => do { var d = table(); $entries } in d;
+    entry       { d[$key] = $value; }
+
+    number => @int(n);
+    string => @string(s);
+    fstring       => concat_all(list($parts));
+    fstring_text  => @text(text);
+    fstring_value => show($value);
+    true   => true;
+    false  => false;
+    none   => nil;
+    name   => @global(name);
+}

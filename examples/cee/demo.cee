@@ -1,0 +1,90 @@
+// A tour of cee. Run with:
+//     omni examples/cee/cee.lang examples/cee/demo.cee
+
+int calls = 0;   // a top-level variable, shared by all functions
+
+int fib(int n) {
+    calls++;
+    if (n < 2) {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+bool is_prime(int n) {
+    if (n < 2) {
+        return false;
+    }
+    for (int d = 2; d * d <= n; d++) {
+        if (n % d == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+int sum(int[] xs) {
+    int total = 0;
+    for (int i = 0; i < len(xs); i++) {
+        total += xs[i];
+    }
+    return total;
+}
+
+/* Insertion sort. Arrays are passed by reference, so this sorts in place.
+ * (A block comment: the lexer reads it in its own mode, see cee.lang.) */
+void sort(int[] a) {
+    for (int i = 1; i < len(a); i++) {
+        int key = a[i];
+        int j = i - 1;
+        while (j >= 0 && a[j] > key) {
+            a[j + 1] = a[j];
+            j--;
+        }
+        a[j + 1] = key;
+    }
+}
+
+string describe(int n) {
+    if (n == 0) {
+        return "zero";
+    } else if (n % 2 == 0) {
+        return "even";
+    } else {
+        return "odd";
+    }
+}
+
+int main() {
+    print("fib(15) =", fib(15), "after", calls, "calls");
+
+    int[] primes = {2, 3, 5, 7, 11};
+    print("the sum of", primes, "is", sum(primes));
+
+    int squares[6];              // six zeros
+    for (int i = 0; i < len(squares); i++) {
+        squares[i] = i * i;
+    }
+    print("squares:", squares);
+
+    auto count = 0;              // auto: the type checker infers int
+    for (int n = 0; n < 100; n++) {
+        if (is_prime(n)) {
+            count++;
+        }
+    }
+    print("primes below 100:", count);
+
+    int[] data = {5, 2, 9, 1, 7, 3};
+    sort(data);
+    print("sorted:", data);
+
+    for (int k = 0; k < 3; k++) {
+        print(k, "is", describe(k));
+    }
+
+    bool flag;                   // false
+    string empty;                // ""
+    print("defaults:", flag, len(squares) - 6, empty == "");
+    return 0;
+}

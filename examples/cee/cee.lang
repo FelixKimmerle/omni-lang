@@ -1,0 +1,366 @@
+// cee: a small statically typed language in the style of C.
+//
+// Supported: functions with typed parameters and results, recursion,
+// variables of type int, bool and string, structs, pointers (&x, *p,
+// p->f, new and delete), arrays, `auto` (the type is inferred), top-level variables,
+// if / else if / else, while, for, break, return, = += -= ++ --, the C
+// operators with their precedences, len(array) and print(...).
+//
+// Every program is TYPE-CHECKED before it runs (the typing section below):
+// `int x = true;`, `if (1) {...}`, calling f with the wrong arguments,
+// `p.x` on a pointer or a field a struct does not have are errors at
+// compile time, with the location of the mistake.
+//
+// MEMORY. There are two kinds of storage, as in C:
+//   * automatic: `Point p;`, `int a[10];`, parameters. Struct values are
+//     COPIED on assignment, when passed to a function and when returned, so
+//     each variable owns its own struct.
+//   * manual: `new T` and `new T[n]` allocate, `delete p` frees. Pointers
+//     (T*) are copied as pointers, not as the memory they point to. Using
+//     memory after deleting it, deleting it twice, or deleting memory that
+//     did not come from `new` is caught at run time, with the location of
+//     the delete. Memory that is never deleted is reported as a leak when
+//     the program ends (see MANUAL MEMORY in src/omni/vm/value.hpp).
+//
+// Differences from C:
+//   * the bodies of if, while and for must be { blocks } (no dangling else),
+//   * an array T[] is the same type as a pointer T* (C's "array decay"),
+//     but arrays know their length: len(p) works, and indexes are checked,
+//   * no pointer arithmetic (write &p[i] for p + i), casts, char, unions
+//     or floating point; strings are values,
+//   * a pointer to an automatic variable stays valid after its function
+//     returns (C: undefined behaviour); the variable lives on,
+//   * expression statements are calls only (`x * y;` declares a pointer y),
+//   * a function must be defined before it is called (no prototypes),
+//   * automatic arrays and the memory of strings are garbage-collected.
+//
+// Run:  omni examples/cee/cee.lang examples/cee/demo.cee
+//       omni examples/cee/cee.lang examples/cee/structs.cee
+//       omni examples/cee/cee.lang examples/cee/demo.cee --dump-types
+language cee;
+
+tokens {
+    skip SPACE   = /[ \t\r\n]+/;
+    skip COMMENT = /\/\/[^\n]*/;
+
+    // Block comments use a lexer MODE (src/omni/lexer/lexer.hpp): "/*"
+    // enters the mode `comment`, in which only the rules below apply, and
+    // "*/" returns. (A single regex could do it too, but a mode is easier to
+    // read and extends to nested comments and strings with interpolation.)
+    skip COMMENT_START = "/*" -> push(comment);
+    mode comment {
+        skip COMMENT_END  = "*/" -> pop;
+        skip COMMENT_TEXT = /[^*]+|\*/;    // anything; a lone '*' one at a time
+    }
+    NUMBER = /[0-9]+/;
+    NAME   = /[A-Za-z_][A-Za-z_0-9]*/;
+    STRING = /"([^"\\\n]|\\.)*"/;
+}
+
+grammar {
+    Program  ::= items:Item*                                         => program;
+    Item     ::= Function | Decl | Struct;
+
+    Struct   ::= "struct" name:NAME "{" fields:Field* "}" ";"        => struct;
+    Field    ::= t:Type name:NAME ";"                                => field_declaration;
+
+    Function ::= ret:Type name:NAME "(" params:{Param ","}* ")" body:Block => function;
+    Param    ::= t:Type name:NAME                                     => param;
+
+    Type     ::= "int"                                                => int_type
+               | "bool"                                               => bool_type
+               | "string"                                             => string_type
+               | "void"                                               => void_type
+               | "auto"                                               => auto_type
+               | name:NAME                                            => struct_type
+               | target:Type "*"                                      => pointer_type
+               | element:Type "[" "]"                                 => array_type;
+
+    Block    ::= "{" statements:Stmt* "}"                             => block;
+
+    Decl     ::= t:Type name:NAME "=" init:Exp ";"                    => var_init
+               | t:Type name:NAME ";"                                 => var_default
+               | t:Type name:NAME "[" size:Exp "]" ";"               => var_array
+               | t:Type name:NAME "=" "{" elements:Elements "}" ";"   => var_list;
+
+    // An initialiser list {a, b, c}. Written as a left-recursive rule
+    // instead of {Exp ","}+ so that the typing section can say "every
+    // element has the same type" (a typing clause cannot loop over a list).
+    Elements ::= e:Exp                                                => element_first
+               | rest:Elements "," e:Exp                              => element_next;
+
+    Stmt     ::= Decl
+               | Block
+               | If
+               | Assign ";"
+               | Call ";"
+               | "while" "(" cond:Exp ")" body:Block                  => while
+               | "for" "(" init:ForInit cond:Exp ";" step:Step ")" body:Block => for
+               | "return" value:Exp ";"                               => return_value
+               | "return" ";"                                         => return_void
+               | "break" ";"                                          => break
+               | "delete" pointer:Exp ";"                             => delete
+               | "print" "(" args:{Exp ","}* ")" ";"                  => print;
+
+    // else if chains nest to the right, as in C.
+    If       ::= "if" "(" cond:Exp ")" then:Block rest:Else           => if;
+    Else     ::=                                                      => no_else
+               | "else" Block
+               | "else" If;
+
+    // Only "places" can be assigned to: variables, a[i], s.f, p->f and *p.
+    // They are all Place expressions, so `a * b = 1` is not even parsed
+    // as an assignment. `*p++` would mean *(p++) in C; without pointer
+    // arithmetic it is simply not allowed: write (*p)++.
+    Assign   ::= place:Place "=" value:Exp                            => assign
+               | place:Place "+=" value:Exp                           => add_assign
+               | place:Place "-=" value:Exp                           => subtract_assign
+               | place:Postfix "++"                                   => increment
+               | place:Postfix "--"                                   => decrement;
+    Place    ::= Postfix
+               | "*" pointer:Place                                    => deref_place;
+
+    ForInit  ::= Decl | Assign ";" | ";"                              => no_init;
+    Step     ::= Assign |                                             => no_step;
+
+    Exp      ::= l:Exp "||" r:Exp      => or            %left 1
+               | l:Exp "&&" r:Exp      => and           %left 2
+               | l:Exp "==" r:Exp      => equal         %left 3
+               | l:Exp "!=" r:Exp      => not_equal     %left 3
+               | l:Exp "<" r:Exp       => less          %left 4
+               | l:Exp "<=" r:Exp      => less_equal    %left 4
+               | l:Exp ">" r:Exp       => greater       %left 4
+               | l:Exp ">=" r:Exp      => greater_equal %left 4
+               | l:Exp "+" r:Exp       => add           %left 5
+               | l:Exp "-" r:Exp       => subtract      %left 5
+               | l:Exp "*" r:Exp       => multiply      %left 6
+               | l:Exp "/" r:Exp       => divide        %left 6
+               | l:Exp "%" r:Exp       => modulo        %left 6
+               | "!" e:Exp             => not           %prec 7
+               | "-" e:Exp             => negate        %prec 7
+               | "*" pointer:Exp       => deref         %prec 7
+               | "&" place:Postfix     => address       %prec 7
+               | "new" t:Type                           => new_object
+               | "new" t:Type "[" size:Exp "]"          => new_array
+               | Postfix;
+
+    Postfix  ::= array:Postfix "[" index:Exp "]"        => index
+               | object:Postfix "." field:NAME          => member
+               | pointer:Postfix "->" field:NAME        => arrow
+               | Call
+               | "len" "(" array:Exp ")"                => length
+               | n:NUMBER              => int_literal
+               | s:STRING              => string_literal
+               | "true"                => true
+               | "false"               => false
+               | "null"                => null
+               | name:NAME             => variable
+               | "(" Exp ")";
+
+    Call     ::= f:NAME "(" args:{Argument ","}* ")"    => call;
+    Argument ::= value:Exp                               => argument;
+}
+
+// The static semantics. Read `a = b` as "a must have the type b" (the
+// error message says "found a, expected b"). See docs/typing.md.
+typing {
+    // After all declarations: main must exist and have the right type.
+    program        : lookup("main") = fn() -> int;
+
+    // A struct declares its name as a type (in the namespace `type`, so a
+    // variable may have the same name) before its fields are checked, so a
+    // field can point to the struct itself (Node* next). The inherited
+    // attribute ^owner tells each field which struct it belongs to.
+    struct         : before declare(name in type, type(name)), ^owner := type(name);
+    field_declaration : declare(^owner.name, $t);
+
+    // A function is declared *before* its body is checked, so it can call
+    // itself. Its parameters and body get a scope of their own, and the
+    // inherited attribute ^ret tells every `return` inside what to return.
+    function       : before declare(name, fn($params) -> $ret), scope, ^ret := $ret;
+    param          : $$ = $t, declare(name, $t);
+
+    // A Type node's type is the type it denotes. `auto` has no clause: its
+    // type stays a variable until the initialiser decides it. T[] and T*
+    // are the same type, ptr(T).
+    int_type       : $$ = int;
+    bool_type      : $$ = bool;
+    string_type    : $$ = string;
+    void_type      : $$ = void;
+    struct_type    : $$ = lookup(name in type);
+    pointer_type   : $$ = ptr($target);
+    array_type     : $$ = ptr($element);
+
+    block          : scope;
+
+    // The declared name becomes visible after the initialiser: in
+    // `int x = x;` the right side means an outer x.
+    var_init       : $init = $t, declare(name, $t);
+    var_default    : declare(name, $t);
+    var_array      : $size = int, declare(name, ptr($t));
+    var_list       : $t = ptr(?element), $elements = ?element, declare(name, $t);
+    element_first  : $e = $$;
+    element_next   : $rest = $$, $e = $$;
+
+    if             : $cond = bool;
+    while          : $cond = bool;
+    for            : scope, $cond = bool;      // a variable declared in the init is local to the loop
+    return_value   : $value = ^ret;
+    return_void    : void = ^ret;
+    delete         : $pointer = ptr(?pointee);
+
+    assign         : $value = $place;
+    add_assign     : $place = int, $value = int;
+    subtract_assign: $place = int, $value = int;
+    increment      : $place = int;
+    decrement      : $place = int;
+
+    or             : $l = bool, $r = bool, $$ = bool;
+    and            : $l = bool, $r = bool, $$ = bool;
+    equal          : $r = $l, $$ = bool;       // any type, but both sides the same
+    not_equal      : $r = $l, $$ = bool;
+    less           : $l = int, $r = int, $$ = bool;
+    less_equal     : $l = int, $r = int, $$ = bool;
+    greater        : $l = int, $r = int, $$ = bool;
+    greater_equal  : $l = int, $r = int, $$ = bool;
+    add            : $l = int, $r = int, $$ = int;
+    subtract       : $l = int, $r = int, $$ = int;
+    multiply       : $l = int, $r = int, $$ = int;
+    divide         : $l = int, $r = int, $$ = int;
+    modulo         : $l = int, $r = int, $$ = int;
+    not            : $e = bool, $$ = bool;
+    negate         : $e = int, $$ = int;
+    new_object     : $$ = ptr($t);
+    new_array      : $size = int, $$ = ptr($t);
+    // *p has the type p points to; &x points to x's type.
+    deref          : $pointer = ptr($$);
+    deref_place    : $pointer = ptr($$);
+    address        : $$ = ptr($place);
+
+    index          : $array = ptr($$), $index = int;
+    // s.f looks the field up in the struct type of s; p->f first says
+    // "p points to some ?s", then looks the field up in ?s.
+    member         : $$ = $object.field;
+    arrow          : $pointer = ptr(?s), $$ = ?s.field;
+    // A call: the function's declared type must match "takes the types of
+    // the arguments, returns the type of this node". One equation checks
+    // the number of arguments, every argument and the result.
+    call           : fn($args) -> $$ = lookup(f);
+    argument       : $$ = $value;
+    length         : $array = ptr(?element), $$ = int;
+    int_literal    : $$ = int;
+    string_literal : $$ = string;
+    true           : $$ = bool;
+    false          : $$ = bool;
+    null           : $$ = ptr(?pointee);       // null fits every pointer type
+    variable       : $$ = lookup(name);
+}
+
+semantics {
+    program {
+        // structs["Point"]() makes a zero-initialised Point: a table with
+        // one entry per field. The struct declarations fill this table.
+        var structs = table();
+        // An array of n elements, each a fresh zero value (so that every
+        // struct in an array of structs is a table of its own).
+        var make_array = fun (n, zero) {
+            var a = array(n, nil);
+            var i = 0;
+            while (i < n) { a[i] = zero(); i = i + 1; }
+            return a;
+        };
+        // Run the top-level declarations (structs, functions, variables), then main.
+        $items
+        @var("main")();
+    }
+
+    // The fields are statements of this template: they use its `s`.
+    struct { structs[@text(name)] = fun () { var s = table(); $fields return s; }; }
+    field_declaration { s[@text(name)] = $t; }
+
+    // Declared first, then assigned, so the function can call itself.
+    function { var @var(name) = nil; @var(name) = fun ($params) { $body }; }
+    param => @var(name);
+
+    // As an expression, a type means its zero value: `int x;` is 0, and
+    // `Point p;` is a Point whose fields are zero. Pointers start as null.
+    int_type     => 0;
+    bool_type    => false;
+    string_type  => "";
+    void_type    => nil;
+    auto_type    => nil;
+    struct_type  => structs[@text(name)]();
+    pointer_type => nil;
+    array_type   => nil;
+
+    block { { $statements } }
+
+    // copy(...) gives struct values their value semantics: it copies a
+    // struct (and the structs inside it), and leaves everything else, in
+    // particular pointers, as it is.
+    var_init    { var @var(name) = copy($init); }
+    var_default { var @var(name) = $t; }
+    // An array variable holds a pointer to the array's first element (C's
+    // "array decay", done once at the declaration).
+    var_array   { var @var(name) = &make_array($size, fun () { return $t; })[0]; }
+    var_list    { var @var(name) = do { var elements = list(); $elements } in &elements[0]; }
+    element_first { push(elements, copy($e)); }
+    element_next  { $rest push(elements, copy($e)); }
+
+    if         { if ($cond) { $then } else { $rest } }
+    no_else    { }
+    while      { while ($cond) { $body } }
+    for        { { $init while ($cond) { $body $step } } }
+    no_init    { }
+    no_step    { }
+    return_value { return copy($value); }
+    return_void  { return; }
+    break      { break; }
+    print      { print($args); }
+    delete     { free($pointer); }
+
+    assign          { $place = copy($value); }
+    add_assign      { $place = $place + $value; }
+    subtract_assign { $place = $place - $value; }
+    increment       { $place = $place + 1; }
+    decrement       { $place = $place - 1; }
+
+    or            => $l || $r;
+    and           => $l && $r;
+    equal         => $l == $r;
+    not_equal     => $l != $r;
+    less          => $l < $r;
+    less_equal    => $l <= $r;
+    greater       => $l > $r;
+    greater_equal => $l >= $r;
+    add           => $l + $r;
+    subtract      => $l - $r;
+    multiply      => $l * $r;
+    divide        => $l / $r;
+    modulo        => $l % $r;
+    not           => !$e;
+    negate        => -$e;
+
+    // POINTERS are Core pointers (see POINTERS in src/omni/vm/value.hpp): a
+    // place in an array, a table or a variable. `new T` allocates a block of
+    // one element and returns a pointer to it, `new T[n]` a block of n.
+    // delete frees the block; the VM checks every later use.
+    new_object => do { var block = manual(array(1, $t)); } in &block[0];
+    new_array  => &manual(make_array($size, fun () { return $t; }))[0];
+    deref       => *$pointer;
+    deref_place => *$pointer;
+    address     => &$place;
+
+    index    => $array[$index];
+    member   => $object[@text(field)];
+    arrow    => (*$pointer)[@text(field)];    // p->f is (*p).f
+    call     => @var(f)($args);
+    argument => copy($value);
+    length   => len($array);
+    int_literal    => @int(n);
+    string_literal => @string(s);
+    true     => true;
+    false    => false;
+    null     => nil;
+    variable => @var(name);
+}

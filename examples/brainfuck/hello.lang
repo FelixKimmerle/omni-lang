@@ -1,0 +1,34 @@
+// The whole pipeline in one file: grammar, semantics AND the program.
+// Everything after the line containing only %% is the program.
+//
+// Run:  omni examples/brainfuck/hello.lang
+language brainfuck;
+
+tokens {
+    skip COMMENT = /[^+\-<>.,\[\]]+/;
+}
+
+grammar {
+    Program ::= commands:Command*               => program;
+    Command ::= "+"                             => increment
+              | "-"                             => decrement
+              | ">"                             => right
+              | "<"                             => left
+              | "."                             => output
+              | ","                             => input
+              | "[" body:Command* "]"           => loop;
+}
+
+semantics {
+    program   { var tape = array(30000, 0); var ptr = 0; $commands }
+    increment { tape[ptr] = (tape[ptr] + 1) % 256; }
+    decrement { tape[ptr] = (tape[ptr] + 255) % 256; }
+    right     { ptr = ptr + 1; }
+    left      { ptr = ptr - 1; }
+    output    { putc(tape[ptr]); }
+    input     { var c = getc(); if (c >= 0) { tape[ptr] = c; } }
+    loop      { while (tape[ptr] != 0) { $body } }
+}
+
+%%
+++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.

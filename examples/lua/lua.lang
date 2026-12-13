@@ -1,0 +1,211 @@
+// A subset of Lua 5.4, defined entirely by this file.
+//
+// Supported: local variables and globals, functions (named, local, anonymous,
+// methods with `:`), closures, recursion, tables ({...} constructors, t.x,
+// t[k], #t), if/elseif/else, while, numeric for, break, return, and the
+// operators of Lua with their precedences: or, and, comparisons, .., + -,
+// * / // %, unary not # -, ^, and long strings and comments [[ ]], --[==[ ]==].
+//
+// Differences from real Lua, all following from Core (core/core_ast.hpp):
+//   * numbers are 64-bit integers; / and // both divide integers,
+//   * 0 counts as false in conditions (Lua: true),
+//   * `return` only inside functions,
+//   * no varargs, multiple assignment or results, generic `for ... in`, metatables, goto,
+//   * print separates its arguments with spaces (Lua: tabs).
+//
+// Run:  omni examples/lua/lua.lang examples/lua/demo.lua
+language lua;
+
+tokens {
+    skip SPACE   = /[ \t\r\n]+/;
+    // Comments: --[[ ... ]] (any number of '=' between the brackets) spans
+    // lines; any other -- runs to the end of the line. Long brackets need
+    // counting, which no regex can do, so a C++ hook matches them
+    // (src/omni/lexer/hooks.hpp). The line comment must not swallow a long
+    // one that ends on the same line ("--[[ a ]] x = 1"), so it stops
+    // before "[[" or "[==[": maximal munch then lets the hook win.
+    skip LONG_COMMENT = @lua_long_bracket("--");
+    skip COMMENT = /--([^\[\n][^\n]*|\[=*([^=\[\n][^\n]*)?)?/;
+    NUMBER = /[0-9]+/;
+    NAME   = /[A-Za-z_][A-Za-z_0-9]*/;
+    STRING = /"([^"\\\n]|\\.)*"|'([^'\\\n]|\\.)*'/;
+    LONG_STRING = @lua_long_bracket;   // [[ ... ]], [==[ ... ]==]: no escapes
+}
+
+grammar {
+    Chunk    ::= body:Body                                      => chunk;
+
+    // A block is a list of statements, optionally ending with `return`.
+    // Block opens a new scope; Body is the same without one (for function
+    // bodies and the main chunk, whose scope is opened by the construct).
+    Block    ::= body:Body                                      => block;
+    Body     ::= statements:Stat* last:Return?                  => body;
+
+    Return   ::= "return" value:Exp ";"?                        => return_value
+               | "return" ";"?                                  => return_nothing;
+
+    Stat     ::= ";"                                            => empty
+               | "local" name:NAME "=" value:Exp                => local
+               | "local" name:NAME                              => local_nil
+               | "local" "function" name:NAME f:FuncBody        => local_function
+               | "function" name:NAME f:FuncBody                => global_function
+               | "function" t:NAME "." k:NAME f:FuncBody        => field_function
+               | "function" t:NAME ":" k:NAME m:MethodBody      => method_function
+               | target:Var "=" value:Exp                       => assign
+               | call:Call                                      => call_statement
+               | "do" body:Block "end"                          => do_block
+               | "while" condition:Exp "do" body:Block "end"    => while_loop
+               | "if" condition:Exp "then" then:Block rest:Else => if
+               | "for" v:NAME "=" from:Exp "," to:Exp "do" body:Body "end"                => for
+               | "for" v:NAME "=" from:Exp "," to:Exp "," step:Exp "do" body:Body "end"   => for_step
+               | "break"                                        => break;
+
+    // elseif chains nest to the right: if a then .. elseif b then .. else .. end
+    // is  if a { .. } else { if b { .. } else { .. } }.
+    Else     ::= "end"                                          => no_else
+               | "else" body:Block "end"                        => else
+               | "elseif" condition:Exp "then" then:Block rest:Else => elseif;
+
+    FuncBody   ::= "(" params:{NAME ","}* ")" body:Body "end"   => function_body;
+    MethodBody ::= "(" params:{NAME ","}* ")" body:Body "end"   => method_body;
+
+    Var      ::= name:NAME                                      => name
+               | t:Prefix "[" k:Exp "]"                         => index
+               | t:Prefix "." k:NAME                            => field;
+
+    Call     ::= f:Prefix "(" args:{Exp ","}* ")"               => call
+               | o:Prefix ":" m:NAME "(" args:{Exp ","}* ")"    => method_call;
+
+    Prefix   ::= Var | Call | "(" Exp ")";
+
+    Exp      ::= l:Exp "or" r:Exp      => or            %left 1
+               | l:Exp "and" r:Exp     => and           %left 2
+               | l:Exp "<" r:Exp       => less          %left 3
+               | l:Exp ">" r:Exp       => greater       %left 3
+               | l:Exp "<=" r:Exp      => less_equal    %left 3
+               | l:Exp ">=" r:Exp      => greater_equal %left 3
+               | l:Exp "~=" r:Exp      => not_equal     %left 3
+               | l:Exp "==" r:Exp      => equal         %left 3
+               | l:Exp ".." r:Exp      => concat        %right 4
+               | l:Exp "+" r:Exp       => add           %left 5
+               | l:Exp "-" r:Exp       => subtract      %left 5
+               | l:Exp "*" r:Exp       => multiply      %left 6
+               | l:Exp "/" r:Exp       => divide        %left 6
+               | l:Exp "//" r:Exp      => floor_divide  %left 6
+               | l:Exp "%" r:Exp       => modulo        %left 6
+               | "not" e:Exp           => not           %prec 7
+               | "#" e:Exp             => length        %prec 7
+               | "-" e:Exp             => negate        %prec 7
+               | l:Exp "^" r:Exp       => power         %right 8
+               | "nil"                 => nil
+               | "true"                => true
+               | "false"               => false
+               | n:NUMBER              => number
+               | s:STRING              => string
+               | s:LONG_STRING         => long_string
+               | "function" f:FuncBody => function
+               | "{" fields:{Field ","}* "}" => table
+               | Prefix;
+
+    Field    ::= value:Exp                                      => positional
+               | k:NAME "=" value:Exp                           => named
+               | "[" k:Exp "]" "=" value:Exp                    => keyed;
+}
+
+semantics {
+    // The main chunk first defines Lua's standard functions as globals, as
+    // far as Core has them. Builtins are values, so this is a plain assignment.
+    chunk {
+        @global("print") = print;
+        @global("tostring") = str;
+        @global("type") = type;
+        @global("keys") = keys;      // not Lua: an array of a table's keys
+        $body
+    }
+    block { { $body } }
+    body  { $statements $last }
+
+    return_value   { return $value; }
+    return_nothing { return; }
+
+    empty           { }
+    local           { var @var(name) = $value; }
+    local_nil       { var @var(name) = nil; }
+    // Declared first and assigned afterwards, so the function can call itself.
+    local_function  { var @var(name) = nil; @var(name) = $f; }
+    global_function { @global(name) = $f; }
+    field_function  { @global(t)[@text(k)] = $f; }
+    method_function { @global(t)[@text(k)] = $m; }
+    assign          { $target = $value; }
+    call_statement  { $call; }
+    do_block        { $body }
+    while_loop      { while ($condition) { $body } }
+    if              { if ($condition) { $then } else { $rest } }
+    no_else         { }
+    else            { $body }
+    elseif          { if ($condition) { $then } else { $rest } }
+    break           { break; }
+
+    // The loop variable is a fresh `var` in every iteration (as in Lua), so
+    // closures created in the body each see their own value. The helper
+    // names `i` and `limit` cannot clash with the program's variables,
+    // which are all renamed to u:... (see "hygiene" in core_ast.hpp).
+    for {
+        var i = $from;
+        var limit = $to;
+        while (i <= limit) { var @var(v) = i; $body i = i + 1; }
+    }
+    for_step {
+        var i = $from;
+        var limit = $to;
+        var step = $step;
+        while ((step > 0 && i <= limit) || (step < 0 && i >= limit)) { var @var(v) = i; $body i = i + step; }
+    }
+
+    // `loose`: as in Lua, missing arguments are nil and extra ones are ignored.
+    function_body => fun loose (@var(params)) { $body };
+    method_body   => fun loose (@var("self"), @var(params)) { $body };
+
+    name        => @global(name);
+    index       => $t[$k];
+    field       => $t[@text(k)];
+    call        => $f($args);
+    // o:m(a) calls o.m with o itself as the first argument; `o` is
+    // evaluated only once.
+    method_call => do { var object = $o; } in object[@text(m)](object, $args);
+
+    or            => $l || $r;
+    and           => $l && $r;
+    less          => $l < $r;
+    greater       => $l > $r;
+    less_equal    => $l <= $r;
+    greater_equal => $l >= $r;
+    not_equal     => $l != $r;
+    equal         => $l == $r;
+    concat        => str($l) + str($r);
+    add           => $l + $r;
+    subtract      => $l - $r;
+    multiply      => $l * $r;
+    divide        => $l / $r;
+    floor_divide  => $l / $r;
+    modulo        => $l % $r;
+    not           => !$e;
+    length        => len($e);
+    negate        => -$e;
+    power         => pow($l, $r);
+    nil           => nil;
+    true          => true;
+    false         => false;
+    number        => @int(n);
+    string        => @string(s);
+    long_string   => @text(s);       // the hook already removed the brackets
+    function      => $f;
+
+    // A table constructor fills a fresh table; positional fields count from 1.
+    // The field actions use `t` and `n` from this template. A nested
+    // constructor declares its own `t` and `n` in its own `do` block.
+    table      => do { var t = table(); var n = 1; $fields } in t;
+    positional { t[n] = $value; n = n + 1; }
+    named      { t[@text(k)] = $value; }
+    keyed      { t[$k] = $value; }
+}

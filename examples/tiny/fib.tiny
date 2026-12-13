@@ -1,0 +1,28 @@
+# The first Fibonacci numbers, computed iteratively.
+let a = 0;
+let b = 1;
+let i = 0;
+while i < 15 {
+    print "fib(" + i + ") = " + a;
+    let next = a + b;
+    a = b;
+    b = next;
+    i = i + 1;
+}
+
+# Precedence and associativity, as declared in tiny.lang:
+print 1 - 2 - 3;        # %left:  (1 - 2) - 3 = -4
+print 2 ^ 3 ^ 2;        # %right: 2 ^ (3 ^ 2) = 512
+print 2 + 3 * 4;        # * binds tighter than +: 14
+print -2 ^ 2;           # ^ binds tighter than unary minus: -4
+print 1 < 2 && 2 < 3;   # true
+
+# FizzBuzz up to 15
+let n = 1;
+while n <= 15 {
+    if n % 15 == 0 { print "FizzBuzz"; }
+    else { if n % 3 == 0 { print "Fizz"; }
+    else { if n % 5 == 0 { print "Buzz"; }
+    else { print n; } } }
+    n = n + 1;
+}

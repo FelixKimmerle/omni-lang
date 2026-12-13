@@ -1,0 +1,16 @@
+// Grammar UBDA from Earley's thesis (page 42): unbounded direct ambiguity.
+// x x x x has 5 parse trees (the Catalan numbers grow exponentially), yet
+// the chart stays cubic in size. omni picks one tree and warns about the
+// ambiguity:   omni ubda.lang --dump-tree
+language ubda;
+
+tokens {
+    skip SPACE = /[ \t\r\n]+/;
+}
+
+grammar {
+    A ::= "x" | A A;
+}
+
+%%
+x x x x

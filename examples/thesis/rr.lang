@@ -1,0 +1,22 @@
+// Grammar RR from Earley's thesis (page 47): right recursion.
+// Plain Earley needs quadratic time here: after n x's the completer walks a
+// chain of n items. Leo's optimisation makes it linear. Compare:
+//
+//     omni rr.lang --stats             (with Leo)
+//     omni rr.lang --stats --no-leo    (without)
+language rr;
+
+tokens {
+    skip SPACE = /[ \t\r\n]+/;
+}
+
+grammar {
+    A ::= "x" | "x" A;
+}
+
+%%
+x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x
+x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x
+x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x
+x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x
+x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x

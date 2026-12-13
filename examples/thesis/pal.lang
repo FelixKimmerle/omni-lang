@@ -1,0 +1,16 @@
+// Grammar PAL from Earley's thesis (page 65): palindromes with an unmarked
+// centre. Unambiguous, but not LR(k): the parser cannot know where the middle
+// is, so the sets keep growing. One of the few unambiguous grammars that are
+// quadratic for Earley.
+language pal;
+
+tokens {
+    skip SPACE = /[ \t\r\n]+/;
+}
+
+grammar {
+    A ::= "x" | "x" A "x";
+}
+
+%%
+x x x x x x x x x

@@ -1,0 +1,88 @@
+// tiny: a small imperative language with variables, loops and operators.
+//
+// It shows the features the Brainfuck example does not need:
+//   * named tokens (numbers, names, strings) and skipped comments,
+//   * an ambiguous expression grammar made deterministic with
+//     %left / %right / %nonassoc / %prec annotations,
+//   * user variables via @var (kept apart from template variables),
+//   * expression actions (=> expr;) next to statement actions ({ ... }).
+//
+// Run:  omni examples/tiny/tiny.lang examples/tiny/fib.tiny
+language tiny;
+
+tokens {
+    skip SPACE   = /[ \t\r\n]+/;
+    skip COMMENT = /#[^\n]*/;
+    NUMBER = /[0-9]+/;
+    NAME   = /[A-Za-z_][A-Za-z_0-9]*/;     // keywords like "while" win: literals come first
+    STRING = /"([^"\\\n]|\\.)*"/;
+}
+
+grammar {
+    Program   ::= statements:Statement*                              => program;
+
+    Statement ::= "let" name:NAME "=" value:Expr ";"                 => declare
+                | name:NAME "=" value:Expr ";"                       => assign
+                | "print" value:Expr ";"                             => print
+                | "if" condition:Expr then:Block                     => if_then
+                | "if" condition:Expr then:Block "else" otherwise:Block => if_else
+                | "while" condition:Expr body:Block                  => while_loop
+                | Block;                                             // unlabelled: passes the Block through
+
+    Block     ::= "{" statements:Statement* "}"                      => block;
+
+    // One nonterminal for all expressions. On its own this is hugely
+    // ambiguous (1 - 2 * 3 has two parse trees); the annotations select one:
+    // a higher number binds tighter, %left/%right decide equal levels.
+    Expr      ::= left:Expr "||" right:Expr     => or             %left 1
+                | left:Expr "&&" right:Expr     => and            %left 2
+                | left:Expr "==" right:Expr     => equal          %nonassoc 3
+                | left:Expr "!=" right:Expr     => not_equal      %nonassoc 3
+                | left:Expr "<" right:Expr      => less           %nonassoc 4
+                | left:Expr "<=" right:Expr     => less_equal     %nonassoc 4
+                | left:Expr ">" right:Expr      => greater        %nonassoc 4
+                | left:Expr ">=" right:Expr     => greater_equal  %nonassoc 4
+                | left:Expr "+" right:Expr      => add            %left 5
+                | left:Expr "-" right:Expr      => subtract       %left 5
+                | left:Expr "*" right:Expr      => multiply       %left 6
+                | left:Expr "/" right:Expr      => divide         %left 6
+                | left:Expr "%" right:Expr      => modulo         %left 6
+                | "-" operand:Expr              => negate         %prec 7
+                | "!" operand:Expr              => not            %prec 7
+                | left:Expr "^" right:Expr      => power          %right 8
+                | value:NUMBER                  => number
+                | text:STRING                   => string
+                | name:NAME                     => variable
+                | "(" Expr ")";                                      // pass-through
+}
+
+semantics {
+    program    { $statements }
+    declare    { var @var(name) = $value; }
+    assign     { @var(name) = $value; }
+    print      { print($value); }
+    if_then    { if ($condition) { $then } }
+    if_else    { if ($condition) { $then } else { $otherwise } }
+    while_loop { while ($condition) { $body } }
+    block      { { $statements } }               // a Core block: a new scope for `let`
+
+    or            => $left || $right;
+    and           => $left && $right;
+    equal         => $left == $right;
+    not_equal     => $left != $right;
+    less          => $left < $right;
+    less_equal    => $left <= $right;
+    greater       => $left > $right;
+    greater_equal => $left >= $right;
+    add           => $left + $right;
+    subtract      => $left - $right;
+    multiply      => $left * $right;
+    divide        => $left / $right;
+    modulo        => $left % $right;
+    negate        => -$operand;
+    not           => !$operand;
+    power         => pow($left, $right);
+    number        => @int(value);
+    string        => @string(text);
+    variable      => @var(name);
+}

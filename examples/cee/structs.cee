@@ -1,0 +1,126 @@
+// Structs, pointers and manual memory in cee. Run with:
+//     omni examples/cee/cee.lang examples/cee/structs.cee
+
+struct Point {
+    int x;
+    int y;
+};
+
+struct Rect {
+    Point min;           // structs inside structs are stored by value
+    Point max;
+};
+
+struct Node {            // a node of a linked list
+    int value;
+    Node* next;          // a pointer to the next node, or null
+};
+
+Point make_point(int x, int y) {
+    Point p;             // automatic: x and y start as 0
+    p.x = x;
+    p.y = y;
+    return p;            // returns a copy
+}
+
+int area(Rect r) {
+    return (r.max.x - r.min.x) * (r.max.y - r.min.y);
+}
+
+void shift_copy(Point p) {     // p is a copy: the caller sees no change
+    p.x += 100;
+}
+
+void shift(Point* p) {         // p points to the caller's point
+    p->x += 100;
+}
+
+// Pointers to variables: & takes the address of a variable, an element or
+// a field, and *p reads or writes the place p points to.
+void swap(int* a, int* b) {
+    int t = *a;
+    *a = *b;
+    *b = t;
+}
+
+// Puts a new node in front of the list. The caller owns the node and
+// must delete it.
+Node* push_front(Node* head, int value) {
+    Node* node = new Node;
+    node->value = value;
+    node->next = head;
+    return node;
+}
+
+int sum(Node* list) {
+    int total = 0;
+    while (list != null) {
+        total += list->value;
+        list = list->next;
+    }
+    return total;
+}
+
+void free_list(Node* list) {
+    while (list != null) {
+        Node* next = list->next;    // read the next pointer *before* the delete
+        delete list;
+        list = next;
+    }
+}
+
+int main() {
+    // Struct values are copied.
+    Point a = make_point(1, 2);
+    Point b = a;
+    b.x = 10;
+    print("a =", a, "b =", b);
+    shift_copy(a);
+    print("after shift_copy(a):", a);
+
+    Rect r;
+    r.min = a;
+    r.max = make_point(4, 6);
+    print("rect:", r, "area:", area(r));
+
+    // A struct on the heap, through a pointer.
+    Point* p = new Point;
+    p->x = 5;
+    shift(p);
+    print("on the heap:", p->x, p->y);
+    delete p;
+
+    // A linked list of manually managed nodes.
+    Node* list = null;
+    for (int i = 1; i <= 5; i++) {
+        list = push_front(list, i * i);
+    }
+    print("first:", list->value, "sum:", sum(list));
+    free_list(list);
+
+    // Arrays on the heap, of ints and of structs.
+    int* numbers = new int[5];
+    for (int i = 0; i < len(numbers); i++) {
+        numbers[i] = i * 10;
+    }
+    Point* corners = new Point[2];
+    corners[1].x = 7;
+    corners[1].y = numbers[4];
+    print("numbers:", numbers, "corners:", corners);
+    // & and *: pointers to variables, fields and elements.
+    int x = 1;
+    int y = 2;
+    swap(&x, &y);
+    Point q = make_point(1, 1);
+    shift(&q);                 // a pointer to an automatic struct
+    int* qx = &q.x;            // a pointer to one of its fields
+    *qx -= 90;
+    int* last = &numbers[4];   // a pointer to an element
+    *last += 1;
+    print("swapped:", x, y);
+    print("through pointers:", q, *last, numbers[4]);
+
+    delete numbers;
+    delete corners;
+    return 0;
+}

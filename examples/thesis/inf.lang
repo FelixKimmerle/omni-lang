@@ -1,0 +1,17 @@
+// Grammar INF from Earley's thesis (page 110): infinitely many parse trees.
+// A can derive the empty string, so  R ::= R A  can be applied any number of
+// times without consuming input. The parse-tree builder detects the cycle
+// and returns one finite tree.
+language inf;
+
+tokens {
+    skip SPACE = /[ \t\r\n]+/;
+}
+
+grammar {
+    R ::= A | R A;
+    A ::= "x" | ;
+}
+
+%%
+x

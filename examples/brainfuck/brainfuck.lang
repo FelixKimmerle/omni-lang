@@ -1,0 +1,47 @@
+// Brainfuck: eight one-character commands operating on a tape of bytes.
+//
+//   +  -    increment / decrement the byte under the pointer (wrapping at 256)
+//   >  <    move the pointer right / left
+//   .  ,    write / read one byte
+//   [  ]    loop while the byte under the pointer is not zero
+//
+// Run:  omni examples/brainfuck/brainfuck.lang examples/brainfuck/hello.bf
+language brainfuck;
+
+tokens {
+    // Every character that is not a command is a comment.
+    skip COMMENT = /[^+\-<>.,\[\]]+/;
+}
+
+grammar {
+    // The first rule defines the start symbol. Command* is a list of zero
+    // or more commands; the child name `commands` makes it accessible to the
+    // semantic action as $commands.
+    Program ::= commands:Command*               => program;
+
+    Command ::= "+"                             => increment
+              | "-"                             => decrement
+              | ">"                             => right
+              | "<"                             => left
+              | "."                             => output
+              | ","                             => input
+              | "[" body:Command* "]"           => loop;
+}
+
+semantics {
+    // Every action is a Core template. `program` sets up the machine state
+    // and then splices in the translation of all commands.
+    program {
+        var tape = array(30000, 0);
+        var ptr = 0;
+        $commands
+    }
+    increment { tape[ptr] = (tape[ptr] + 1) % 256; }
+    decrement { tape[ptr] = (tape[ptr] + 255) % 256; }
+    right     { ptr = ptr + 1; }
+    left      { ptr = ptr - 1; }
+    output    { putc(tape[ptr]); }
+    // At the end of the input, leave the cell unchanged (a common convention).
+    input     { var c = getc(); if (c >= 0) { tape[ptr] = c; } }
+    loop      { while (tape[ptr] != 0) { $body } }
+}
